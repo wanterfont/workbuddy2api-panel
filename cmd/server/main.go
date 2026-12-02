@@ -2,6 +2,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -551,7 +552,7 @@ func main() {
 	// 日志落盘在 Ring 的后台 goroutine 里做：退出前把排队的行写完（先于上面的 panelLogs.Close 执行）。
 	defer pn.Logs().Flush()
 	log.SetOutput(io.MultiWriter(desktopLogTargets(pn.Logs())...))
-	server.SetChatLogOutput(io.MultiWriter(os.Stdout, pn.Logs()))
+	server.SetChatLogOutput(io.MultiWriter(errTolerant{os.Stdout}, pn.Logs()))
 	// 成长任务队列排程的执行体在面板（队列逻辑唯一实现）：注入回调，避免 scheduler → panel 循环依赖。
 	sch.SetGrowthRunner(pn.RunGrowthQueueNow)
 	sch.SetSweepRunner(pn.RunTaskSweepNow)
@@ -963,10 +964,13 @@ func updateSettingsFrom(u *Config) updater.Settings {
 
 func saveConfig(raw []byte, path string, live *livecfg.Holder, p *pool.Pool, up *upstream.Client, sch *scheduler.Scheduler, gw *server.Handler, pn *panel.Panel, running ...*Config) ([]string, error) {
 	// 1) 解析原始 JSON 为 map（保留用户手写的未知键），再叠加面板提交的键。
+	// BOM 在这里剥：这里用 os.ReadFile 直读、不过 safefile.Read；ParseConfig
+	// 内部也剥一次（双保险），但 Unmarshal 用的这份必须本处先剥。
 	oldRaw, err := os.ReadFile(path)
 	if err != nil {
 		return nil, fmt.Errorf("read current config: %w", err)
 	}
+	oldRaw = bytes.TrimPrefix(oldRaw, []byte{0xEF, 0xBB, 0xBF})
 	// 重启清单的比较基线：优先用「运行中配置」（含 env 覆盖与启动归一化）；
 	// 未传入（测试/旧调用）时退化为磁盘旧值。见 restartRequiredFields。
 	previous, err := ParseConfig(oldRaw)
