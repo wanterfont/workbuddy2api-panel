@@ -468,6 +468,11 @@ $('btnKey').onclick = async () => {
   } catch (e) { $('keyErr').hidden = false; }
 };
 $('keyInput').addEventListener('keydown', e => { if (e.key === 'Enter') $('btnKey').click(); });
+// 输入框包在 <form> 里：不拦 submit 的话回车会触发浏览器原生提交（整页刷新），
+// 把刚输入的密钥和正在加载的面板状态一起丢掉。内联 onsubmit 在 CSP 下会被拦，
+// 所以在这里统一拦截。
+const keyForm = $('keyInput').form;
+if (keyForm) keyForm.addEventListener('submit', e => e.preventDefault());
 
 // 登出：api_key 是唯一凭据（服务端只做 VerifyBearer 比对，无会话无 cookie 可失效），
 // 所以"登出"= 清掉本机保存的密钥并重载——重载把内存里的定时器与已渲染数据一并清空，
@@ -479,7 +484,7 @@ $('btnLogout').onclick = () => {
 };
 
 /* ── 路由 ─────────────────────────────────────────────────────────── */
-const TITLES = { accounts: '账号池', proxies: '代理池', usage: '用量', packages: '积分构成', balhist: '余额趋势', taskscenter: '任务中心', models: '模型与档位', config: '配置', events: '请求事件日志', logs: '运行日志', modelrules: '模型规则', modellimits: '模型限流映射' };
+const TITLES = { accounts: '账号池', proxies: '代理池', usage: '用量', packages: '积分构成', balhist: '余额趋势', quotascan: '额度扫描', taskscenter: '任务中心', models: '模型与档位', config: '配置', events: '请求事件日志', logs: '运行日志', modelrules: '模型规则', modellimits: '模型限流映射' };
 function go(v) {
   navSet(false);
   view = v;
@@ -499,6 +504,7 @@ function go(v) {
   if (v === 'usage') loadUsage();
   if (v === 'packages') loadPackages();
   if (v === 'balhist') loadBalance();
+  if (v === 'quotascan') loadQuotaScan();
   if (v === 'taskscenter') {
     reattachQueueView();
     // 实时任务卡只在「进入本页」时启动一次；reattachQueueView 还会被 5s 全局轮询反复调用，
@@ -1880,6 +1886,58 @@ function reqModelText(e) {
   return eff && eff !== m ? m + '->' + eff : m;
 }
 
+/* ── 请求记录 CSV 导出 ───────────────────────────────────────────────
+   导出的是**当前筛选后的列表**（与表格可见行一致，受「最近 N 条」上限），
+   不是归档全量；转义与公式注入防护口径同 kiro2cc 的 usage CSV 导出。 */
+/* 列名 time_local：时间按浏览器本地时区输出（与表格、文件名时间戳同口径），
+   不是 RFC3339 带 offset 的 UTC 时间；导出后跨机分析需自行换算。 */
+const REQ_CSV_HEADER = ['time_local', 'result', 'model', 'account', 'client_ip', 'user_agent', 'duration_ms', 'total_tokens', 'credit', 'request_id'];
+
+/* reqCsvField RFC 4180 字段转义。guardFormula 用于模型 / UA / 账号这类来自客户端或
+   上游的文本：以 = + - @ 或制表/回车开头时前置单引号，避免被 Excel / WPS 当公式执行。 */
+function reqCsvField(value, guardFormula) {
+  const s = String(value == null ? '' : value);
+  const guard = guardFormula && /^[=+\-@\t\r]/.test(s);
+  if (!guard && !/[",\r\n]/.test(s)) return s;
+  return '"' + (guard ? "'" : '') + s.replace(/"/g, '""') + '"';
+}
+
+function reqCsvTime(iso) {
+  const d = new Date(iso || '');
+  if (isNaN(d.getTime())) return '';
+  const p = n => String(n).padStart(2, '0');
+  return d.getFullYear() + '-' + p(d.getMonth() + 1) + '-' + p(d.getDate()) + ' ' +
+    p(d.getHours()) + ':' + p(d.getMinutes()) + ':' + p(d.getSeconds());
+}
+
+function reqCsvText(rows) {
+  const lines = [REQ_CSV_HEADER.join(',')];
+  const labels = { success: '成功', http_error: 'HTTP 错误', stream_error: '流错误', interrupted: '中断' };
+  for (const e of rows || []) {
+    const model = (e && e.model) || '';
+    const eff = (e && e.model_eff) || '';
+    const outcome = (e && e.outcome) || '';
+    // status 为 0（归档旧行缺字段）时仍保留 outcome 标签，与表格 reqOutcomeTag 同口径。
+    const resultLabel = labels[outcome] || outcome;
+    const total = Number(e && e.total_tokens || 0) ||
+      (Number(e && e.prompt_tokens || 0) + Number(e && e.completion_tokens || 0));
+    lines.push([
+      reqCsvField(reqCsvTime(e && e.time), false),
+      reqCsvField(e && e.status ? String(e.status) + ' ' + resultLabel : resultLabel, false),
+      reqCsvField(!model ? '' : (eff && eff !== model ? model + '->' + eff : model), true),
+      reqCsvField(e && e.account, true),
+      reqCsvField(e && e.client_ip, true),
+      reqCsvField(e && e.user_agent, true),
+      reqCsvField(e && e.duration_ms == null ? '' : e.duration_ms, false),
+      reqCsvField(total, false),
+      reqCsvField(e && e.credit_known ? e.credit : '', false),
+      reqCsvField(e && e.request_id, true),
+    ].join(','));
+  }
+  // BOM 让 Excel 按 UTF-8 识别中文；CRLF 是 RFC 4180 的换行。
+  return '\uFEFF' + lines.join('\r\n') + '\r\n';
+}
+
 /* renderRequestTable 渲染请求记录表。来源列是这一版的重点：IP 用等宽字体方便扫，
    UA 单行截断（完整值在 title 里，行本身用 requestLogText 作 tooltip）。 */
 function renderRequestTable() {
@@ -1930,6 +1988,13 @@ if ($('reqOutcome')) $('reqOutcome').onchange = () => {
 };
 if ($('reqLimit')) $('reqLimit').onchange = loadLogs;
 if ($('btnReqReload')) $('btnReqReload').onclick = () => { resetLogWindow(); loadLogs(); };
+$('btnReqCsv').onclick = () => {
+  const list = reqEntries.filter(e => reqMatch(e));
+  if (!list.length) { toast('当前列表没有可导出的请求记录', 'err'); return; }
+  // 复用模型限流导出的 blob 下载助手（函数声明提升，定义在文件后部不影响）。
+  mrlDownload('request-logs-' + mrlStamp() + '.csv', reqCsvText(list), 'text/csv;charset=utf-8');
+  toast('已导出 ' + list.length + ' 条', 'ok');
+};
 // 时间范围：默认「全部历史」——请求记录页的历史行为就是"取最近 N 条"，
 // 加一个默认收窄的区间会让打开页面时看到的条数凭空变少。
 if ($('reqRange')) trangeBind('reqRange', loadLogs, '0');
@@ -2075,6 +2140,7 @@ const CFG_MAP = {
   models_hidden: ['models', 'hidden'],
   models_allowed: ['models', 'allowed'],
   models_aliases: ['models', 'aliases'],
+  models_bare_realm: ['models', 'bare_realm'],
   thinking_enabled: ['thinking', 'enabled'],
   thinking_default_effort: ['thinking', 'default_effort'],
   cn_chat_base: ['cn', 'chat_base'], cn_billing_base: ['cn', 'billing_base'],
@@ -2091,7 +2157,7 @@ const CFG_MAP = {
  * 刻意不含 api_key：清空它 = 关闭整个鉴权，误触代价是网关变成无鉴权公开服务。
  * 该字段（以及提示文案"留空 = 不鉴权"与现状不符的问题）单独处理。
  */
-const CLEARABLE_CFG = new Set(['user_agent', 'prompt_file', 'cn_chat_base', 'cn_billing_base', 'global_chat_base', 'global_billing_base']);
+const CLEARABLE_CFG = new Set(['user_agent', 'prompt_file', 'cn_chat_base', 'cn_billing_base', 'global_chat_base', 'global_billing_base', 'models_bare_realm']);
 
 function dig(obj, path) { return path.reduce((o, k) => (o == null ? undefined : o[k]), obj); }
 function put(obj, path, val) {
@@ -7681,3 +7747,110 @@ $('mrlBody').addEventListener('click', e => {
   renderMrlRows();
 });
 // <<< modellimits-app
+
+/* ── 主动额度扫描 ─────────────────────────────────────────────────── */
+// 视图只读快照 + 一个手动触发按钮。扫描本身在后台跑，前端轮询即可看进度：
+// 手动触发回 202 后立刻返回，running=true 期间每 3 秒刷一次，结束就停。
+let qsTimer = null;
+let qsRows = [];
+
+// 状态取自后端 last_kind（Result* 常量），不是前端猜的：
+//   ok=可用 / quota=额度满 / busy=上游繁忙(不算满) / transient=网络抖动 / denied=凭据失效
+const QS_KINDS = {
+  ok: ['<span class="tag ok">可用</span>', ''],
+  quota: ['<span class="tag bad">额度满</span>', '等重置窗口'],
+  busy: ['<span class="tag">上游繁忙</span>', '不算额度满'],
+  transient: ['<span class="tag">抖动</span>', '下次重试'],
+  denied: ['<span class="tag bad">凭据失效</span>', '该号需重新登录'],
+};
+
+function qsState(row) {
+  if (!row.last_try) return ['<span class="tag">未扫过</span>', ''];
+  return QS_KINDS[row.last_kind] || ['<span class="tag">未知</span>', ''];
+}
+
+function renderQuotaScan(d) {
+  qsRows = d.rows || [];
+  const en = !!d.enabled;
+  const note = $('qsNote');
+  if (note) {
+    if (!en) note.textContent = '未启用（配置 pool.quota_scan_enabled）';
+    else if (d.running) note.textContent = '扫描中…';
+    else if (d.last_run) note.textContent = '上次手动扫描：' + ago(d.last_run) + '，发出 ' + (d.last_sent || 0) + ' 条';
+    else note.textContent = '周期 ' + (d.interval || 0) + ' 分钟 / 每轮 ' + (d.batch || 0) + ' 条';
+  }
+  const btn = $('btnQuotaScan');
+  if (btn) {
+    btn.disabled = !en || !!d.running;
+    btn.textContent = d.running ? '扫描中…' : '立即扫描一次';
+  }
+  const st = $('qsStats');
+  if (st) {
+    const total = qsRows.length;
+    const ok = qsRows.filter(r => r.last_kind === 'ok').length;
+    const blocked = qsRows.filter(r => r.last_kind === 'quota').length;
+    st.innerHTML =
+      '<div class="st"><span class="k">配额线</span><b>' + total + '</b></div>' +
+      '<div class="st"><span class="k">可用</span><b>' + ok + '</b></div>' +
+      '<div class="st"><span class="k">已满</span><b>' + blocked + '</b></div>';
+  }
+  const q = (($('qsQ') || {}).value || '').trim().toLowerCase();
+  const rows = !q ? qsRows : qsRows.filter(r =>
+    String(r.uid || '').toLowerCase().includes(q) || String(r.model || '').toLowerCase().includes(q));
+  const tb = $('qsBody');
+  if (!tb) return;
+  if (!rows.length) {
+    tb.innerHTML = '<tr><td colspan="9" class="hint">' +
+      (en ? '还没有扫描记录——点右上角「立即扫描一次」，或等下一个周期。' : '功能未启用。') + '</td></tr>';
+    return;
+  }
+  tb.innerHTML = rows.map(r => {
+    const [tag, why] = qsState(r);
+    return '<tr>' +
+      '<td><code>' + esc(String(r.uid || '').slice(0, 12)) + '</code></td>' +
+      '<td>' + esc(r.model || '') + '</td>' +
+      '<td>' + esc(r.realm || '—') + '</td>' +
+      '<td>' + tag + '</td>' +
+      '<td>' + ago(r.last_try) + '</td>' +
+      '<td>' + ago(r.last_ok) + '</td>' +
+      '<td>' + (r.next_due ? ago(r.next_due).replace('前', '后') : '—') + '</td>' +
+      '<td>' + (r.fails || 0) + '</td>' +
+      '<td class="hint">' + esc(why || r.last_result || '') + '</td>' +
+    '</tr>';
+  }).join('');
+}
+
+async function loadQuotaScan() {
+  try {
+    const d = await api('quotascan');
+    renderQuotaScan(d);
+    // 只在扫描中才继续轮询：扫描一次要几十秒，无限轮询只是白耗请求。
+    if (d.running) {
+      clearTimeout(qsTimer);
+      qsTimer = setTimeout(loadQuotaScan, 3000);
+    }
+  } catch (e) {
+    const note = $('qsNote');
+    if (note) note.textContent = '读取失败：' + (e.message || e);
+  }
+}
+
+async function runQuotaScan() {
+  const btn = $('btnQuotaScan');
+  if (btn) { btn.disabled = true; btn.textContent = '启动中…'; }
+  try {
+    await api('quotascan/run', { method: 'POST' });
+    await loadQuotaScan();
+  } catch (e) {
+    // 409 = 已在跑（多标签/双击），刷新一次让按钮回到正确状态即可，不当错误报。
+    if (e.status === 409) { await loadQuotaScan(); return; }
+    const note = $('qsNote');
+    if (note) note.textContent = '触发失败：' + (e.message || e);
+    if (btn) { btn.disabled = false; btn.textContent = '立即扫描一次'; }
+  }
+}
+
+/* 事件绑定放在本块末尾：前端测试会按函数边界切片跑 node 校验，
+   绑定写在别人切片里会引用到尚未定义的函数（实测 packages 用例 ReferenceError）。 */
+if ($('btnQuotaScan')) $('btnQuotaScan').onclick = runQuotaScan;
+if ($('qsQ')) $('qsQ').oninput = () => renderQuotaScan({ rows: qsRows, enabled: true });
