@@ -486,6 +486,7 @@ func main() {
 		ASREnabled:            cfg.Features.ASREnabled,
 		NarrationOff:          !cfg.Features.NarrationEnabled,
 		WebSearchOff:          !cfg.Features.HostedWebSearchEnabled,
+		ToolOnlyOff:           !cfg.Features.ToolOnlyEnabled,
 		LoginBindOff:          !cfg.Features.LoginBindProxy,
 		WatermarkStripEnabled: cfg.Features.WatermarkStripEnabled,
 		ThreeDEnabled:         cfg.Features.ThreeDEnabled,
@@ -813,7 +814,9 @@ func main() {
 		ForTicks:         cfg.Alerting.ForTicks,
 		ClearTicks:       cfg.Alerting.ClearTicks,
 		SendResolve:      cfg.Alerting.SendResolve,
-	}, alertSource{pool: p, h: gw})
+		PoolPctThreshold: cfg.Alerting.PoolPctThreshold,
+		PoolPctModels:    cfg.Alerting.PoolPctModels,
+	}, alertSource{pool: p, h: gw, modelLimits: modelLimits})
 	// 认证债务审计：5 分钟一次，状态变化才打日志/推送。重登、封禁、RT 失效倒计时
 	// 都从这里出，不再要求运维盯面板。
 	go authAudit(ctx, p, mon)
@@ -1181,6 +1184,7 @@ func saveConfig(raw []byte, path string, live *livecfg.Holder, p *pool.Pool, up 
 		ASREnabled:            newCfg.Features.ASREnabled,
 		NarrationOff:          !newCfg.Features.NarrationEnabled,
 		WebSearchOff:          !newCfg.Features.HostedWebSearchEnabled,
+		ToolOnlyOff:           !newCfg.Features.ToolOnlyEnabled,
 		LoginBindOff:          !newCfg.Features.LoginBindProxy,
 		WatermarkStripEnabled: newCfg.Features.WatermarkStripEnabled,
 		ThreeDEnabled:         newCfg.Features.ThreeDEnabled,

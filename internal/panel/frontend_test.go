@@ -245,6 +245,7 @@ const ctx = {
   renderQueue: (groups, progress, title, desc) => calls.push({ groups, title, desc }),
   $: () => ({ textContent: '', hidden: false, style: {}, querySelector: () => ({ textContent: '' }), addEventListener() {} }),
   esc: s => String(s == null ? '' : s),
+  inFlightCell: s => '<td>' + (s.in_flight || 0) + '</td>',
   ago: () => '刚刚',
   qrowHTML: () => '',
 };
@@ -1418,6 +1419,8 @@ const stubs = {
   formatTokenCount: () => '0', formatLatency: () => '-', formatRate: () => '-',
   accountProxyHTML: () => '',
   $: el,
+  wCell: () => '<td></td>',
+  inFlightCell: s => '<td>' + (s.in_flight || 0) + '</td>',
   setHTML: (node, html) => { node.innerHTML = html; },
 };
 vm.createContext(stubs);
@@ -1733,6 +1736,9 @@ func TestUsageChartSingleLegend(t *testing.T) {
 //
 // 同时钉住反面：其余文本字段空串仍然不下发。这条同样重要——若哪天为了修上面那个
 // 问题改成"所有空串都发"，表单里任何一个没填的框都会变成"请清空"，静默抹掉配置。
+//
+// update_proxy / update_mirror 在覆盖型名单里（issue #399：清空更新代理/镜像前缀
+// 保存后旧值仍在，因为空串被丢弃没下发；后端把空串当"直连/不设代理"）。
 func TestAppJSCollectConfigClearable(t *testing.T) {
 	node, err := exec.LookPath("node")
 	if err != nil {
@@ -1751,6 +1757,8 @@ const cfgForm = { elements: {
   user_agent: mk(''),
   prompt_file: mk(''),
   checkin_hours: mk(''),
+  update_proxy: mk(''),
+  update_mirror: mk(''),
 }};
 const ctx = {
   Date, Number, String, Math, Map, Array, Object, isNaN, URLSearchParams, Set,
@@ -1766,6 +1774,8 @@ process.stdout.write(JSON.stringify([
   has(out.prompt, 'file'), (out.prompt || {}).file,
   has(out, 'listen'),
   has(out.schedule, 'checkin_hours'),
+  has(out.update, 'proxy'), (out.update || {}).proxy,
+  has(out.update, 'mirror'), (out.update || {}).mirror,
   out.api_key
 ]));`
 	f, err := os.CreateTemp(t.TempDir(), "cfgc-*.cjs")
@@ -1780,8 +1790,8 @@ process.stdout.write(JSON.stringify([
 	if err != nil {
 		t.Fatalf("collectConfig node test failed: %v\n%s", err, out)
 	}
-	// [user_agent 已发, 其值, prompt.file 已发, 其值, listen 未发, checkin_hours 未发, api_key]
-	const want = `[true,"",true,"",false,false,"secret"]`
+	// [user_agent 已发, 其值, prompt.file 已发, 其值, listen 未发, checkin_hours 未发, update.proxy 已发, "", update.mirror 已发, "", api_key]
+	const want = `[true,"",true,"",false,false,true,"",true,"","secret"]`
 	if strings.TrimSpace(string(out)) != want {
 		t.Fatalf("collectConfig=%s want %s", strings.TrimSpace(string(out)), want)
 	}
