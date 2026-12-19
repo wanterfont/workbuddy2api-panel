@@ -1363,6 +1363,11 @@ $('btnCheckinAll').onclick = async () => {
   catch (e) { toast(e.message, 'err'); }
 };
 
+let tokenUnitStyle = 'english';
+try {
+  if (localStorage.getItem('wb2api.tokenUnit') === 'zh') tokenUnitStyle = 'zh';
+} catch (_) {} // 存储不可用时仍允许本次会话切换。
+
 // toggleTokenUnit 切换用量单位（英文 k/m/b ⇄ 中文 万/亿/万亿/亿亿）。
 //
 // 两处入口共用：账号池工具栏的按钮、以及用量页「总 token」卡片本身（整卡可点）。
@@ -1376,7 +1381,7 @@ function toggleTokenUnit() {
   if (typeof lastAccountsList !== 'undefined' && lastAccountsList.length) renderAccounts(lastAccountsList);
   // 用量页可能没渲染过（用户没打开过），renderUsage 内部自行判断数据是否就绪。
   // 传当前缓存重绘（renderUsage 会把入参存回 usageData，传 undefined 会清空数据）。
-  if (typeof usageData !== undefined && usageData && usageData.totals) {
+  if (typeof usageData !== 'undefined' && usageData && usageData.totals) {
     try { renderUsage(usageData); } catch (_) {}
   }
   toast('用量单位已切换为' + (tokenUnitStyle === 'zh' ? '中文数量级（万/亿/万亿）' : '英文缩写（k/m/b）'), 'ok');

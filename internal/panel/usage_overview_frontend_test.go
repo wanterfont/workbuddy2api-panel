@@ -31,7 +31,7 @@ vm.createContext(ctx);
 // 切片外的依赖以桩代之：模块级状态、时区/备注/图表与两个缓存格式化函数。
 vm.runInContext(
   'let usDim="account", usCreditDim="account", usSort="total", usageData=null;' +
-  'var tokenUnitStyle="english";' +
+  src.slice(src.indexOf('let tokenUnitStyle'), src.indexOf("$('btnKeepaliveAll').onclick")) +
   'function trangeLabel(){ return "近7天"; }' +
   'function remarkName(u, h){ return h; }' +
   'function remarkNameWithUID(u, h){ return h; }' +
@@ -44,6 +44,7 @@ vm.runInContext(
   'function cacheRateCell(){ return "—"; }' +
   src.slice(escStart, escEnd) + src.slice(cacheStart, cacheEnd) + src.slice(kpiStart, kpiEnd) +
   '\nthis.renderUsage=renderUsage;', ctx);
+if ($('btnTokenUnit').textContent !== '单位：英文') throw new Error('token unit init failed');
 const out = {};
 const run = (key, fn) => { try { fn(); out[key] = true; } catch (e) { out[key] = String((e && e.stack) || e); } };
 
