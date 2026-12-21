@@ -185,7 +185,7 @@ func main() {
 	p.SetReserveCreditsByRealm(cfg.Pool.ReserveCreditsByRealm)
 	p.SetReserveCreditsByUID(cfg.Pool.ReserveCreditsByUID) // 账号级覆盖（#68）：空表 = 不启用
 	p.SetPreferExpiring(cfg.Pool.PreferExpiring, cfg.ExpiringSoonDur)
-	p.SetExpiringTodayFirst(cfg.Pool.ExpiringTodayFirst)
+	p.SetExpiringFirst(cfg.Pool.ExpiringTodayFirst, cfg.Pool.ExpiringFirstDays)
 	p.SetAccountPriority(cfg.Pool.AccountPriority) // 账号优先级/占比（issue #62）：空表 = 不启用
 	p.SetAccountShare(cfg.Pool.AccountShare)
 	// 选号策略（pool.selection_strategy）：weighted 缺省 / round_robin / sequential。
@@ -1040,7 +1040,7 @@ func configureThreeDCredentials(up *upstream.Client, cfg *Config) *upstream.Stat
 //
 // 热生效范围（设计取舍）：
 //   - api_key / cooldown.soft_rate / features.sanitize_blacklist_fingerprints → livecfg 快照
-//   - pool.* → pool.SetBreaker/SetMaxInFlight/SetSoftRateMax/SetWeights/SetCostExploreInterval/SetPreferExpiring（含快过期窗口）/SetExpiringTodayFirst/SetAccountPriority/SetAccountShare/SetCreditFloor
+//   - pool.* → pool.SetBreaker/SetMaxInFlight/SetSoftRateMax/SetWeights/SetCostExploreInterval/SetPreferExpiring（含快过期窗口）/SetExpiringFirst/SetAccountPriority/SetAccountShare/SetCreditFloor
 //   - schedule.* → scheduler.Reconfigure/SetBalanceInterval/SetExpiringSoonWindow
 //
 // 需重启（涉及监听地址、HTTP client 超时、auth_dir 等装配期依赖）：
@@ -1252,7 +1252,7 @@ func saveConfig(raw []byte, path string, live *livecfg.Holder, p *pool.Pool, up 
 	p.SetCreditFloorMaxRate(newCfg.Pool.CreditFloorMaxRate) // 保底倍率上限热生效（0 = 严格模式）
 	p.SetWeights(newCfg.Pool.IdleWeightPerHour, newCfg.Pool.IdleWeightMax)
 	p.SetPreferExpiring(newCfg.Pool.PreferExpiring, newCfg.ExpiringSoonDur)
-	p.SetExpiringTodayFirst(newCfg.Pool.ExpiringTodayFirst)
+	p.SetExpiringFirst(newCfg.Pool.ExpiringTodayFirst, newCfg.Pool.ExpiringFirstDays)
 	sch.SetExpiringSoonWindow(newCfg.ExpiringSoonDur)
 	sch.SetKeepaliveRefreshWindow(newCfg.KeepaliveRefreshWindowDur)
 	p.SetModelQuotaSkipPercent(newCfg.Pool.ModelQuotaSkipPercent) // 窗口百分比阈值热生效（0 = 关闭）
@@ -1379,6 +1379,19 @@ func restartRequiredFields(current, next *Config) []string {
 	changed("logging.request_archive_enabled", current.Logging.RequestArchiveEnabled, next.Logging.RequestArchiveEnabled)
 	changed("logging.request_retention_days", current.Logging.RequestRetentionDays, next.Logging.RequestRetentionDays)
 	changed("logging.request_archive_max_mb", current.Logging.RequestArchiveMaxMB, next.Logging.RequestArchiveMaxMB)
+	// 面板自动刷新间隔只在装配期读进 Panel.Config（无热改入口），UI 却可改；
+	// 不提示重启的话用户改完以为已生效（审计 L2）。
+	changed("panel.poll_interval_sec", current.Panel.PollIntervalSec, next.Panel.PollIntervalSec)
+	// 以下 6 项同样只在装配期注入（NewHandler/探针启动），saveConfig 不更新，漏列会让
+	// 面板报「已保存」而运行值没变。
+	changed("server.max_payload_bytes", current.Server.MaxPayloadBytes, next.Server.MaxPayloadBytes)
+	changed("server.head_keepalive", current.Server.HeadKeepalive, next.Server.HeadKeepalive)
+	changed("server.pseudo_stream", current.Server.PseudoStream, next.Server.PseudoStream)
+	changed("upstream.restriction_hold_seconds", current.Upstream.RestrictionHoldSeconds, next.Upstream.RestrictionHoldSeconds)
+	if !maps.Equal(current.Upstream.ModelHeaderTimeoutSeconds, next.Upstream.ModelHeaderTimeoutSeconds) {
+		out = append(out, "upstream.model_header_timeout_seconds")
+	}
+	changed("schedule.window_probe_enabled", current.Schedule.WindowProbeEnabled, next.Schedule.WindowProbeEnabled)
 	changed("server.read_timeout", current.Server.ReadTimeout, next.Server.ReadTimeout)
 	changed("server.shutdown_timeout", current.Server.ShutdownTimeout, next.Server.ShutdownTimeout)
 	return out
